@@ -1,0 +1,757 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { User, Bot, Ticket, X, Clock, Wallet, Calendar, MapPin, Music, Droplets, Dumbbell, Coffee, Mic, MicOff, Volume2, VolumeX, Send, BookOpen, Gamepad2, Sun, Sparkles, Edit2, Home, Heart, RefreshCw, Power } from 'lucide-react';
+
+export default function App() {
+  // --- 1. 核心狀態 ---
+  const [hasStarted, setHasStarted] = useState(false); // 新增：是否已啟動 (解決 Autoplay)
+  const [points, setPoints] = useState(50);
+  const [currentTime, setCurrentTime] = useState(new Date());
+  const [showBookingsModal, setShowBookingsModal] = useState(false);
+  
+  // 輸入與對話
+  const [inputValue, setInputValue] = useState('');
+  const [lastUserText, setLastUserText] = useState(''); 
+  const [isTyping, setIsTyping] = useState(false); 
+  
+  // 語音功能狀態
+  const [isListening, setIsListening] = useState(false); 
+  const [isMuted, setIsMuted] = useState(false); 
+  const [isAiSpeaking, setIsAiSpeaking] = useState(false); 
+  const [availableVoices, setAvailableVoices] = useState([]);
+  
+  // API 設定
+  // 注意：在實際部署時，請在此填入您的 Gemini API Key
+  const apiKey = ""; 
+
+  const recognitionRef = useRef(null);
+  const synthRef = useRef(window.speechSynthesis);
+
+  // 使用 Refs 來即時追蹤狀態
+  const isTypingRef = useRef(false);
+  const isAiSpeakingRef = useRef(false);
+  const isListeningRef = useRef(false);
+  const isMutedRef = useRef(false);
+
+  // 同步 Refs 與 State
+  useEffect(() => { isTypingRef.current = isTyping; }, [isTyping]);
+  useEffect(() => { isAiSpeakingRef.current = isAiSpeaking; }, [isAiSpeaking]);
+  useEffect(() => { isListeningRef.current = isListening; }, [isListening]);
+  useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
+
+  // 解決閉包陷阱
+  const handleSendRef = useRef(null);
+
+  // 對話與資料
+  const [messages, setMessages] = useState([]);
+  const [myBookings, setMyBookings] = useState([]);
+  const messagesEndRef = useRef(null);
+
+  // 社區公設資料庫
+  const facilitiesData = {
+    kids: { 
+        id: 'kids', 
+        name: '聲光童遊室', 
+        keywords: ['童遊', '遊戲', '兒童', '小孩'],
+        cost: 1, location: '1F', desc: '兒童遊樂設施' 
+    },
+    reading: { 
+        id: 'reading', 
+        name: '詩光閱覽廳', 
+        keywords: ['閱覽', '閱讀', '看書', '自修'],
+        cost: 1, location: '1F', desc: '安靜閱讀空間' 
+    },
+    gym: { 
+        id: 'gym', 
+        name: '陽光健身房', 
+        keywords: ['健身', '運動', '跑步', '重訓'],
+        cost: 2, location: '1F', desc: '專業跑步機與重訓' 
+    },
+    yoga: { 
+        id: 'yoga', 
+        name: '微光瑜珈室', 
+        keywords: ['瑜珈', '伸展', '舞蹈'],
+        cost: 2, location: '1F', desc: '瑜珈伸展空間' 
+    },
+    study: { 
+        id: 'study', 
+        name: '曙光自習室', 
+        keywords: ['自習', '讀書', '作業'],
+        cost: 1, location: '2F', desc: '專注學習座位' 
+    }
+  };
+
+  // --- 2. 基礎 Effect ---
+  useEffect(() => {
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // --- 3. 語音功能 ---
+  
+  useEffect(() => {
+      handleSendRef.current = handleSend;
+  });
+
+  // 安全啟動麥克風
+  const safeStartMic = () => {
+      if (isAiSpeakingRef.current) return;
+
+      if (recognitionRef.current) {
+          try {
+              if (!isListeningRef.current) {
+                recognitionRef.current.start();
+              }
+          } catch (e) {
+              if (e.name !== 'InvalidStateError' && e.name !== 'NotAllowedError') {
+                  console.log("Mic start warning:", e.message);
+              }
+          }
+      }
+  };
+
+  // 心跳修復機制 (Heartbeat) - 只在已啟動後運作
+  useEffect(() => {
+      if (!hasStarted) return;
+
+      const heartbeat = setInterval(() => {
+          const idle = !isTypingRef.current && !isAiSpeakingRef.current;
+          const micClosed = !isListeningRef.current;
+          
+          if (idle && micClosed) {
+              console.log("💓 Heartbeat: System idle but mic closed. Restarting...");
+              safeStartMic();
+          }
+      }, 3000);
+
+      return () => clearInterval(heartbeat);
+  }, [hasStarted]);
+
+  useEffect(() => {
+    const loadVoices = () => {
+      const voices = window.speechSynthesis.getVoices();
+      if (voices.length > 0) setAvailableVoices(voices);
+    };
+    loadVoices();
+    window.speechSynthesis.onvoiceschanged = loadVoices;
+
+    if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      recognitionRef.current = new SpeechRecognition();
+      recognitionRef.current.continuous = false; 
+      recognitionRef.current.interimResults = true; 
+      recognitionRef.current.lang = 'zh-TW';
+
+      recognitionRef.current.onstart = () => {
+        setIsListening(true);
+        isListeningRef.current = true;
+        if (!isAiSpeakingRef.current) {
+            synthRef.current.cancel(); 
+        }
+      };
+      
+      recognitionRef.current.onend = () => {
+        setIsListening(false);
+        isListeningRef.current = false;
+        
+        if (hasStarted) {
+            setTimeout(() => {
+                if (!isTypingRef.current && !isAiSpeakingRef.current) {
+                    safeStartMic();
+                }
+            }, 300);
+        }
+      };
+
+      recognitionRef.current.onresult = (event) => {
+        const transcript = event.results[0][0].transcript;
+        const isFinal = event.results[0].isFinal;
+        
+        setInputValue(transcript);
+        
+        if (isFinal && transcript.trim()) {
+            if (handleSendRef.current) {
+                handleSendRef.current(transcript);
+            }
+        }
+      };
+
+      recognitionRef.current.onerror = (event) => {
+        if (event.error !== 'no-speech' && event.error !== 'aborted') {
+            console.warn("Speech error:", event.error);
+        }
+        setIsListening(false);
+        isListeningRef.current = false;
+      };
+    }
+
+    return () => {
+        recognitionRef.current?.abort();
+        synthRef.current?.cancel();
+    };
+  }, [hasStarted]); // 相依於 hasStarted，確保邏輯一致
+
+  const toggleListening = () => {
+    if (isListening) {
+        recognitionRef.current?.stop();
+    } else {
+        if (!recognitionRef.current) {
+            alert("您的瀏覽器不支援語音辨識");
+            return;
+        }
+        setIsAiSpeaking(false);
+        synthRef.current.cancel();
+        safeStartMic();
+    }
+  };
+
+  const speak = (text) => {
+    // 如果還沒啟動，就不說話 (避免錯誤)
+    if (!hasStarted) return; 
+    if (isMutedRef.current || !text || typeof text !== 'string') return;
+
+    synthRef.current.cancel();
+    setIsAiSpeaking(true); 
+    
+    if (isListeningRef.current && recognitionRef.current) {
+        try { recognitionRef.current.stop(); } catch (e) {}
+    }
+
+    setTimeout(() => {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'zh-TW';
+        utterance.rate = 1.1; 
+        
+        let voices = availableVoices;
+        if (voices.length === 0) {
+            voices = window.speechSynthesis.getVoices();
+            if (voices.length > 0) setAvailableVoices(voices);
+        }
+        
+        const zhVoice = voices.find(v => v.lang.includes('zh-TW') || v.lang.includes('zh-CN'));
+        if (zhVoice) utterance.voice = zhVoice;
+        
+        // Watchdogs
+        const startWatchdog = setTimeout(() => {
+            console.warn("TTS Start timeout. Resetting.");
+            setIsAiSpeaking(false);
+            safeStartMic();
+        }, 1500);
+
+        const endWatchdog = setTimeout(() => {
+             console.warn("TTS Duration timeout. Force reset.");
+             synthRef.current.cancel();
+             setIsAiSpeaking(false);
+             safeStartMic();
+        }, 30000);
+
+        utterance.onstart = () => {
+            clearTimeout(startWatchdog);
+        };
+
+        utterance.onend = () => {
+            clearTimeout(startWatchdog);
+            clearTimeout(endWatchdog);
+            setIsAiSpeaking(false);
+            setTimeout(safeStartMic, 200);
+        };
+
+        utterance.onerror = (e) => {
+             clearTimeout(startWatchdog);
+             clearTimeout(endWatchdog);
+             console.error("TTS Error event:", e);
+             setIsAiSpeaking(false);
+             setTimeout(safeStartMic, 200);
+        };
+
+        try {
+            synthRef.current.speak(utterance);
+        } catch (e) {
+            console.error("Speak exception:", e);
+            setIsAiSpeaking(false);
+            safeStartMic();
+        }
+    }, 50);
+  };
+
+  // 處理點擊開始
+  const handleStartApp = () => {
+      setHasStarted(true);
+      
+      // 獲取並播放問候語 (這是觸發音效的關鍵時刻)
+      const getGreeting = () => {
+          const hour = new Date().getHours();
+          if (hour >= 5 && hour < 12) return '早安';
+          if (hour >= 12 && hour < 18) return '午安';
+          return '晚安';
+      };
+      
+      // 設定訊息會觸發 useEffect 自動 speak
+      const greeting = getGreeting();
+      setMessages([{
+          id: 1,
+          sender: 'bot',
+          text: `${greeting}！我是好風光2生活秘書。`, 
+          type: 'text'
+      }]);
+  };
+
+  // 當有新訊息且是 Bot 時自動朗讀 (現在會受 hasStarted 保護)
+  useEffect(() => {
+    if (hasStarted && messages.length > 0) {
+      const lastMsg = messages[messages.length - 1];
+      if (lastMsg.sender === 'bot' && !isMuted) {
+        if (typeof lastMsg.text === 'string') {
+            const textToRead = lastMsg.text.replace(/[\u{1F600}-\u{1F64F}]/gu, '');
+            speak(textToRead);
+        }
+      }
+    }
+  }, [messages, hasStarted]); 
+
+  // --- 4. Gemini API 整合 ---
+  const callGeminiAI = async (userText, isSuggestion = false) => {
+    setIsTyping(true); 
+    
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+    try {
+      const history = messages.slice(-20).map(msg => ({
+        role: msg.sender === 'user' ? 'user' : 'model',
+        parts: [{ text: typeof msg.text === 'string' ? msg.text : '' }]
+      }));
+
+      const currentInput = isSuggestion 
+        ? "請根據現在的時間，推薦我一個適合的公設活動。" 
+        : userText;
+
+      const contents = [
+        ...history,
+        { role: 'user', parts: [{ text: currentInput }] }
+      ];
+
+      const facilitiesListPrompt = Object.entries(facilitiesData)
+        .map(([id, data]) => `- ID: "${id}" | 名稱: "${data.name}" | 費用: ${data.cost}點/人`)
+        .join('\n');
+
+      const currentBookingsPrompt = myBookings.length > 0 
+        ? JSON.stringify(myBookings.map(b => ({
+            id: b.id,
+            desc: `${b.facility} ${b.date} ${b.time} ${b.people}`
+          })))
+        : "目前無預約";
+
+      const systemPrompt = `
+        你是一個「語音優先」的【公設生活秘書】。
+        
+        【對話風格】
+        因為這是語音介面，請像真人一樣交談。
+        1. **口語化**：使用自然的語助詞，避免像機器人。
+        2. **簡短**：一次只講一個重點，不要長篇大論。
+        
+        【邏輯與功能】
+        預約流程：收集資訊 -> 複誦確認(action: chat) -> 用戶說對 -> 回傳 action: 'attempt_booking'。
+        修改流程：確認目標 -> 確認變更 -> 回傳 action: 'modify_booking'。
+        
+        【規章重點】
+        - 開放時間：12:00 ~ 21:00 (週一公休)。
+        - 禁止飲食。
+        - 扣點規則：依人數計費 (點數 x 人數)。
+        
+        【當前資訊】
+        - 時間: ${currentTime.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}
+        - 點數: ${points}
+        - 現有預約: ${currentBookingsPrompt}
+        - 公設列表: 
+        ${facilitiesListPrompt}
+        
+        【輸出 JSON 格式】
+        {
+          "reply": "口語化的回應文字",
+          "action": "chat" | "attempt_booking" | "cancel_booking" | "modify_booking",
+          "data": { "facilityId": "...", "date": "...", "time": "...", "people": "...", "bookingId": number }
+        }
+      `;
+
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: contents, 
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          generationConfig: { responseMimeType: "application/json" }
+        }),
+        signal: controller.signal
+      });
+      
+      clearTimeout(timeoutId);
+
+      if (!response.ok) throw new Error('API Error');
+      const result = await response.json();
+      const textResult = result.candidates[0].content.parts[0].text;
+      return JSON.parse(textResult);
+
+    } catch (error) {
+      console.error("Gemini Error:", error);
+      if (error.name === 'AbortError') {
+          return { reply: "抱歉，我想太久了，請再說一次好嗎？", action: "chat" };
+      }
+      return { reply: "網路有點問題，請再試一次。", action: "chat" };
+    } finally {
+      setIsTyping(false); 
+    }
+  };
+
+  // --- 5. 訊息處理邏輯 ---
+  const handleSend = async (overrideText = null) => {
+    const textToSend = overrideText || inputValue;
+    if (!textToSend.trim()) return;
+    
+    setLastUserText(textToSend); 
+    
+    setTimeout(() => {
+        setLastUserText('');
+    }, 3000);
+
+    addMessage(textToSend, 'user');
+    setInputValue('');
+
+    const aiResult = await callGeminiAI(textToSend);
+    processAiAction(aiResult);
+  };
+
+  const processAiAction = (aiResult) => {
+    switch (aiResult.action) {
+        case 'attempt_booking':
+            executeBooking(aiResult.data, aiResult.reply);
+            break;
+        case 'modify_booking':
+            executeModification(aiResult.data, aiResult.reply);
+            break;
+        case 'cancel_booking':
+            executeCancel(aiResult.data, aiResult.reply);
+            break;
+        default:
+            const replyText = typeof aiResult.reply === 'string' ? aiResult.reply : JSON.stringify(aiResult.reply);
+            botReply(replyText);
+    }
+  };
+
+  const executeBooking = (data, aiReply) => {
+    const { facilityId, time, people, date } = data || {}; 
+    
+    if (!time || !people) {
+        botReply(aiReply || "請問要預約幾點？幾位呢？");
+        return;
+    }
+
+    if (!facilityId) {
+        botReply("不好意思，我不太確定您指的是哪個設施。請再說一次好嗎？");
+        return;
+    }
+
+    let facility = facilitiesData[facilityId];
+    if (!facility && typeof facilityId === 'string') {
+        const foundId = Object.keys(facilitiesData).find(key => {
+            const f = facilitiesData[key];
+            return (
+                f.name === facilityId || 
+                f.name.includes(facilityId) || 
+                facilityId.includes(f.name) ||
+                f.keywords.some(k => facilityId.includes(k))
+            );
+        });
+        if (foundId) facility = facilitiesData[foundId];
+    }
+
+    if (!facility) {
+        botReply(`找不到這個設施，請您再說一次好嗎？`);
+        return;
+    }
+
+    const count = parseInt(people) || 1;
+    const totalCost = facility.cost * count;
+
+    if (points < totalCost) {
+        botReply(`點數不夠囉，${count}位共需要 ${totalCost} 點。`);
+        return;
+    }
+
+    setPoints(prev => prev - totalCost);
+    const newBooking = {
+        id: Date.now(),
+        facility: facility.name,
+        facilityId: facility.id,
+        date: date || '今天',
+        time: time,
+        people: people,
+        cost: totalCost 
+    };
+    setMyBookings(prev => [...prev, newBooking]);
+    botReply(aiReply || `預約成功，${facility.name}見！`, 0, 'ticket', newBooking);
+  };
+
+  const executeModification = (data, aiReply) => {
+      if (!data) return;
+      const { bookingId, time, people, facilityId } = data;
+      const oldBookingIndex = myBookings.findIndex(b => b.id === bookingId) !== -1 ? myBookings.findIndex(b => b.id === bookingId) : myBookings.length - 1;
+      if (oldBookingIndex === -1) { botReply("找不到這筆預約耶。"); return; }
+      const oldBooking = myBookings[oldBookingIndex];
+      let currentUnitCost = 1; 
+      const f = facilitiesData[oldBooking.facilityId];
+      if (f) currentUnitCost = f.cost;
+      const newCount = parseInt(people || oldBooking.people) || 1;
+      const newTotalCost = currentUnitCost * newCount;
+      const costDiff = newTotalCost - oldBooking.cost;
+
+      if (costDiff > 0 && points < costDiff) { botReply(`點數不夠補差額喔。`); return; }
+      setPoints(prev => prev - costDiff);
+      const updatedBookings = [...myBookings];
+      updatedBookings[oldBookingIndex] = { ...oldBooking, time: time || oldBooking.time, people: people || oldBooking.people, cost: newTotalCost };
+      setMyBookings(updatedBookings);
+      botReply(aiReply, 0, 'ticket', updatedBookings[oldBookingIndex]);
+  };
+
+  const executeCancel = (data, aiReply) => {
+      if (!data) return;
+      const bookingToRemove = data.targetBookingId ? myBookings.find(b => b.id === data.targetBookingId) : myBookings[myBookings.length - 1];
+      if (bookingToRemove) {
+          setPoints(prev => prev + bookingToRemove.cost);
+          setMyBookings(prev => prev.filter(b => b.id !== bookingToRemove.id));
+          botReply(aiReply || `好的，已取消並退還點數。`);
+      } else {
+          botReply("找不到預約。");
+      }
+  };
+
+  const addMessage = (text, sender = 'bot', type = 'text', data = null) => {
+    setMessages(prev => [...prev, { id: Date.now(), sender, text: typeof text === 'string' ? text : '', type, data }]);
+  };
+
+  const botReply = (text, delay = 0, type = 'text', data = null) => {
+    setTimeout(() => {
+      addMessage(text, 'bot', type, data);
+    }, delay);
+  };
+
+  // --- UI Render ---
+
+  // 如果還沒開始，顯示啟動畫面 (這是關鍵修復！)
+  if (!hasStarted) {
+      return (
+          <div className="flex flex-col h-screen bg-slate-950 font-sans text-slate-100 items-center justify-center relative overflow-hidden">
+              <div className="absolute inset-0 bg-gradient-to-br from-slate-900 to-black z-0"></div>
+              <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-blue-900/20 rounded-full blur-3xl animate-pulse"></div>
+              
+              <div className="z-10 flex flex-col items-center gap-8 animate-fade-in-up">
+                  <div className="w-32 h-32 rounded-full bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-blue-500/30 mb-4">
+                      <Bot size={64} className="text-white" />
+                  </div>
+                  
+                  <div className="text-center space-y-2">
+                      <h1 className="text-3xl font-bold tracking-tight text-white">好風光2 生活秘書</h1>
+                      <p className="text-slate-400">語音互動模式</p>
+                  </div>
+
+                  <button 
+                      onClick={handleStartApp}
+                      className="group relative px-8 py-4 bg-white text-slate-900 rounded-full font-bold text-lg hover:bg-slate-200 transition-all active:scale-95 flex items-center gap-3 shadow-xl"
+                  >
+                      <Power size={20} className="text-blue-600 group-hover:text-blue-700"/>
+                      點擊開始對話
+                      <div className="absolute inset-0 rounded-full ring-2 ring-white/30 animate-ping opacity-70"></div>
+                  </button>
+                  
+                  <p className="text-xs text-slate-600 mt-8">請允許麥克風權限以進行互動</p>
+              </div>
+              <style>{`
+                .animate-fade-in-up { animation: fadeInUp 0.8s ease-out; }
+                @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+              `}</style>
+          </div>
+      );
+  }
+
+  // 根據狀態決定光球的動畫 class
+  const getOrbClass = () => {
+      if (isAiSpeaking) return "animate-orb-speaking";
+      if (isTyping) return "animate-orb-processing";
+      if (isListening) return "animate-orb-listening";
+      return "animate-orb-idle";
+  };
+
+  return (
+    <div className="flex flex-col h-screen bg-slate-950 font-sans text-slate-100 relative overflow-hidden">
+      
+      {/* 背景裝飾 (微光) */}
+      <div className="absolute top-0 left-0 w-full h-full overflow-hidden pointer-events-none z-0">
+          <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-blue-900/20 rounded-full blur-3xl"></div>
+          <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-purple-900/20 rounded-full blur-3xl"></div>
+      </div>
+
+      {/* 頂部資訊列 */}
+      <header className="px-6 py-6 flex items-center justify-between z-10">
+        <div className="flex items-center gap-2 text-slate-400 text-sm font-medium tracking-widest uppercase">
+            <span>Voice Mode</span>
+            <span className={`w-1.5 h-1.5 rounded-full ${isListening ? 'bg-green-500' : 'bg-slate-600'}`}></span>
+        </div>
+        
+        <div className="flex items-center gap-4">
+          <div className="bg-slate-800/50 backdrop-blur-md px-4 py-1.5 rounded-full border border-slate-700/50 flex items-center gap-2 text-amber-400 font-bold text-sm">
+            <Wallet size={14} /> 
+            <span>{points} P</span>
+          </div>
+          
+          <button 
+            onClick={() => setShowBookingsModal(true)} 
+            className="w-10 h-10 bg-slate-800/50 text-slate-300 hover:bg-slate-700 rounded-full flex items-center justify-center transition-all border border-slate-700/50 relative"
+          >
+            <Ticket size={18} />
+            {myBookings.length > 0 && <span className="absolute top-2 right-2 w-2 h-2 bg-rose-500 rounded-full"></span>}
+          </button>
+        </div>
+      </header>
+
+      {/* 核心視覺區域 (The Orb) */}
+      <div className="flex-1 flex flex-col items-center justify-center relative z-10">
+         
+         {/* 語音狀態文字 (字幕) */}
+         <div className="absolute top-[15%] w-full px-8 text-center min-h-[60px] flex items-center justify-center">
+            {/* 用戶說話時顯示 (ASR 確認) */}
+            {(inputValue || lastUserText) && !isTyping && !isAiSpeaking && (
+                <p className="text-2xl font-light text-white leading-relaxed animate-fade-in-up">
+                    {inputValue || lastUserText}
+                </p>
+            )}
+            
+            {/* AI 思考中 */}
+            {isTyping && (
+                <div className="flex items-center gap-2 text-slate-400 animate-pulse">
+                    <Sparkles size={16} /> 思考中...
+                </div>
+            )}
+         </div>
+
+         {/* 藍色光球視覺 */}
+         <div className="relative w-64 h-64 flex items-center justify-center">
+            {/* 核心光暈 */}
+            <div className={`absolute inset-0 rounded-full bg-blue-500/20 blur-2xl transition-all duration-500 ${isListening ? 'scale-125 opacity-40' : 'scale-100 opacity-20'}`}></div>
+            <div className={`absolute inset-4 rounded-full bg-blue-400/30 blur-xl transition-all duration-500 ${isAiSpeaking ? 'bg-purple-400/30' : ''}`}></div>
+            
+            {/* 實體球體 (模擬 ChatGPT Voice 的雲霧感) */}
+            <div className={`w-40 h-40 rounded-full relative overflow-hidden transition-all duration-700 ${getOrbClass()}`}>
+                <div className="absolute inset-0 bg-gradient-to-br from-cyan-400 via-blue-600 to-purple-600 opacity-90"></div>
+                {/* 內部流動紋理 */}
+                <div className="absolute inset-0 bg-gradient-to-t from-transparent via-white/20 to-transparent w-[200%] h-[200%] -translate-x-1/2 -translate-y-1/2 animate-spin-slow opacity-30"></div>
+            </div>
+
+            {/* 聆聽中的波紋 */}
+            {isListening && !isAiSpeaking && !isTyping && (
+                <>
+                    <div className="absolute inset-0 border border-blue-500/30 rounded-full animate-ping-slow"></div>
+                    <div className="absolute inset-8 border border-blue-400/20 rounded-full animate-ping-slower"></div>
+                </>
+            )}
+         </div>
+
+         {/* 狀態提示 */}
+         <div className="mt-12 text-slate-500 text-sm font-medium tracking-wide">
+             {isListening ? "聆聽中..." : (isAiSpeaking ? "好風光正在說話..." : (isTyping ? "處理中..." : "請試著說「預約健身房」"))}
+         </div>
+
+      </div>
+
+      {/* 底部控制區 */}
+      <footer className="p-8 pb-12 flex items-center justify-center gap-6 z-10">
+          
+          <button 
+            onClick={() => setIsMuted(!isMuted)}
+            className={`p-4 rounded-full transition-all duration-300 ${isMuted ? 'bg-slate-800 text-rose-400' : 'bg-slate-800/50 text-slate-400 hover:bg-slate-700'}`}
+          >
+            {isMuted ? <VolumeX size={24} /> : <Volume2 size={24} />}
+          </button>
+
+          {/* 主麥克風按鈕 */}
+          <button 
+            onClick={toggleListening} 
+            className={`w-20 h-20 rounded-full flex items-center justify-center transition-all duration-500 shadow-2xl border-4 ${
+                isListening 
+                ? 'bg-white text-black border-transparent scale-110 shadow-white/20' 
+                : 'bg-transparent text-white border-white/20 hover:bg-white/10'
+            }`}
+          >
+            {isListening ? <div className="w-8 h-8 bg-black rounded-md"></div> : <Mic size={32} />}
+          </button>
+      </footer>
+
+      {/* 預約 Modal */}
+      {showBookingsModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl w-full max-w-sm max-h-[80vh] flex flex-col shadow-2xl animate-fade-in-up overflow-hidden text-slate-100">
+            <div className="p-5 bg-slate-800 border-b border-slate-700 flex justify-between items-center">
+              <h2 className="font-bold text-lg flex items-center gap-2">
+                  <Ticket className="text-blue-400"/> 我的預約
+              </h2>
+              <button onClick={() => setShowBookingsModal(false)} className="w-8 h-8 rounded-full bg-slate-700 hover:bg-slate-600 text-slate-300 flex items-center justify-center transition-colors">
+                  <X size={18}/>
+              </button>
+            </div>
+            
+            <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-950">
+                {myBookings.length === 0 ? (
+                    <div className="text-center py-12 text-slate-500">
+                        <p>目前沒有預約</p>
+                    </div>
+                ) : (
+                 myBookings.map(b => (
+                      <div key={b.id} className="bg-slate-900 border border-slate-800 p-4 rounded-2xl flex justify-between items-center">
+                          <div>
+                            <div className="font-bold text-slate-200 flex items-center gap-2">
+                                {b.facility}
+                                <span className="text-[10px] bg-green-900/50 text-green-400 px-2 py-0.5 rounded-full border border-green-800">有效</span>
+                            </div>
+                            <div className="text-sm text-slate-400 mt-1 flex items-center gap-2">
+                                <span>{b.date}</span><span>·</span><span>{b.time}</span>
+                            </div>
+                            <div className="text-xs text-slate-500 mt-0.5">{b.people}</div>
+                          </div>
+                      </div>
+                 ))
+                )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 動畫定義 */}
+      <style>{`
+        .animate-fade-in-up { animation: fadeInUp 0.5s ease-out; }
+        .animate-spin-slow { animation: spin 8s linear infinite; }
+        .animate-ping-slow { animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite; }
+        .animate-ping-slower { animation: ping 3s cubic-bezier(0, 0, 0.2, 1) infinite; }
+        
+        @keyframes breathe {
+            0%, 100% { transform: scale(1); filter: brightness(1); }
+            50% { transform: scale(1.05); filter: brightness(1.1); }
+        }
+        @keyframes speaking {
+            0%, 100% { transform: scale(1); border-radius: 50%; }
+            33% { transform: scale(1.1, 0.9); border-radius: 45% 55% 50% 50%; }
+            66% { transform: scale(0.95, 1.05); border-radius: 55% 45% 50% 50%; }
+        }
+        @keyframes processing {
+            0% { transform: rotate(0deg) scale(0.9); }
+            50% { transform: rotate(180deg) scale(1.1); }
+            100% { transform: rotate(360deg) scale(0.9); }
+        }
+
+        .animate-orb-idle { animation: breathe 4s infinite ease-in-out; }
+        .animate-orb-listening { transform: scale(1.2); transition: transform 0.3s ease; }
+        .animate-orb-processing { animation: processing 2s infinite linear; }
+        .animate-orb-speaking { animation: speaking 1.5s infinite ease-in-out; }
+        
+        @keyframes fadeInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+      `}</style>
+    </div>
+  );
+};
